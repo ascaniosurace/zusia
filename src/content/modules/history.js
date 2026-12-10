@@ -14,8 +14,30 @@ Object.assign(Zusia, {
 		for (let n = 2; await OS.File.exists(OS.Path.join(dir, name)); n++) {
 			name = "chat-" + stamp + "-" + n + ".json";
 		}
-		await Zotero.File.putContentsAsync(OS.Path.join(dir, name), JSON.stringify(history, null, 2));
+		// Its project is noted before the file is there, so a project's chat is never listed
+		// as one of the paper's own.
+		let state = await this.loadProjectState(dir);
+		if ((state.owners[name] || "") !== state.path) {
+			await this.updateProjectState(dir, (s) => {
+				delete s.owners[name];
+				if (s.path) {
+					s.owners[name] = s.path;
+				}
+				return s;
+			});
+		}
+		await this.writeAtomic(OS.Path.join(dir, name), JSON.stringify(history, null, 2));
 		return name;
+	},
+
+	async removeArchive(dir, name) {
+		await OS.File.remove(OS.Path.join(dir, name));
+		if ((await this.loadProjectState(dir)).owners[name]) {
+			await this.updateProjectState(dir, (s) => {
+				delete s.owners[name];
+				return s;
+			});
+		}
 	},
 
 	async listArchives(dir) {
@@ -28,8 +50,9 @@ Object.assign(Zusia, {
 				names.push(entry.name);
 			});
 		}
+		let state = await this.loadProjectState(dir);
 		let archives = [];
-		for (let name of names.filter(n => /^chat-.+\.json$/.test(n))) {
+		for (let name of names.filter(n => /^chat-.+\.json$/.test(n) && this.isPastChat(state, n, state.path))) {
 			let path = OS.Path.join(dir, name);
 			try {
 				let history = JSON.parse(await Zotero.File.getContentsAsync(path));
@@ -51,27 +74,31 @@ Object.assign(Zusia, {
 
 	async newChat(root) {
 		let view = this._views.get(root);
-		if (!view || this._pending.has(view.ctx.dir)) {
+		if (!view || this.paperBusy(view.ctx.dir)) {
 			return;
 		}
-		let history = await this.loadHistory(view.ctx.dir);
-		let archived = await this.archiveHistory(view.ctx.dir, history);
-		await this.saveHistory(view.ctx.dir, []);
-		await this.saveSessions(view.ctx.dir, {});
-		await this.startMemoryEpoch(view.ctx.dir, history, archived);
-		this.renderMessages(view, []);
-		view.input.focus();
+		await this.changeChat(view.ctx.dir, async () => {
+			let history = await this.loadHistory(view.ctx.dir);
+			let archived = await this.archiveHistory(view.ctx.dir, history);
+			await this.saveHistory(view.ctx.dir, []);
+			await this.saveSessions(view.ctx.dir, {});
+			await this.startMemoryEpoch(view.ctx.dir, history, archived);
+			this.renderMessages(view, []);
+			view.input.focus();
+		});
 	},
 
 	async restoreChat(root, archive) {
 		let view = this._views.get(root);
-		if (!view || this._pending.has(view.ctx.dir)) {
+		if (!view || this.paperBusy(view.ctx.dir)) {
 			return;
 		}
-		let restored = JSON.parse(await Zotero.File.getContentsAsync(archive.path));
-		await this.swapInArchive(view.ctx.dir, archive.path, restored);
-		this.renderMessages(view, restored);
-		this.setBusy(view, false);
+		await this.changeChat(view.ctx.dir, async () => {
+			let restored = JSON.parse(await Zotero.File.getContentsAsync(archive.path));
+			await this.swapInArchive(view.ctx.dir, archive.path, restored);
+			this.renderMessages(view, restored);
+			this.setBusy(view, false);
+		});
 	},
 
 	// Puts the current chat away and makes `restored`, read from the archive at `path`,
@@ -87,7 +114,7 @@ Object.assign(Zusia, {
 		// as not covered: replayed (up to MEMORY_TRANSCRIPT_CHARS), and folded in again, so
 		// a fold of it still owed is dropped.
 		await this.startMemoryEpoch(dir, replaced, archived, { restored: OS.Path.basename(path) });
-		await OS.File.remove(path);
+		await this.removeArchive(dir, OS.Path.basename(path));
 	},
 
 	formatWhen(ts) {
@@ -138,12 +165,37 @@ Object.assign(Zusia, {
 	// progress.json and memory.json updates never interleave. A failed write rejects its
 	// own caller only; the next one still runs.
 	withDirLock(dir, fn) {
-		let previous = this._dirQueue.get(dir) || Promise.resolve();
+		return this.withQueue(this._dirQueue, dir, fn);
+	},
+
+	// Whether the paper's chat is taken: an answer in flight, or one chat being swapped for
+	// another (New chat, a past chat, a project, Retry).
+	paperBusy(dir) {
+		return this._pending.has(dir) || this._chatChanges.has(dir);
+	},
+
+	// Runs `fn`, which rewrites chat.json and the files that go with it, after every earlier
+	// change of the paper's chat. No question starts meanwhile, and nothing runs during an answer.
+	changeChat(dir, fn) {
+		return this.withQueue(this._chatChanges, dir, async () => {
+			if (this._pending.has(dir)) {
+				return;
+			}
+			await this.settleProject(dir);
+			await fn();
+		});
+	},
+
+	// The queue behind withDirLock, over any map of tails: one more caller waits for the
+	// callers before it on the same key. A separate map is a separate lock, so a task that
+	// holds one can still take the file queue inside it without waiting on itself.
+	withQueue(queue, key, fn) {
+		let previous = queue.get(key) || Promise.resolve();
 		let run = previous.then(() => fn(), () => fn());
-		this._dirQueue.set(dir, run);
+		queue.set(key, run);
 		let release = () => {
-			if (this._dirQueue.get(dir) === run) {
-				this._dirQueue.delete(dir);
+			if (queue.get(key) === run) {
+				queue.delete(key);
 			}
 		};
 		run.then(release, release);

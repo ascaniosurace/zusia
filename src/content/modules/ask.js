@@ -3,25 +3,28 @@
 Object.assign(Zusia, {
 	// Replaces the last answer: drop it and its question, then ask again.
 	async retry(view, index) {
-		if (this._pending.has(view.ctx.dir)) {
+		if (this.paperBusy(view.ctx.dir)) {
 			return;
 		}
-		let history = await this.loadHistory(view.ctx.dir);
-		let asked = history[index - 1] && history[index - 1].role === "user" ? history[index - 1] : null;
-		if (!asked || this.needsAPIModel(view)) {
-			return;
-		}
-		let question = asked.text;
-		let images = this.imagePaths(view.ctx.dir, asked);
-		let kept = history.slice(0, index - 1);
-		await this.saveHistory(view.ctx.dir, kept);
-		let sessions = await this.loadSessions(view.ctx.dir);
-		for (let session of Object.values(sessions)) {
-			session.seen = Math.min(session.seen || 0, kept.length);
-		}
-		await this.saveSessions(view.ctx.dir, sessions);
-		this.renderMessages(view, kept);
-		this.startRequest(view, question, images, asked.modes || []);
+		await this.changeChat(view.ctx.dir, async () => {
+			let history = await this.loadHistory(view.ctx.dir);
+			let asked = history[index - 1] && history[index - 1].role === "user" ? history[index - 1] : null;
+			if (!asked || this.needsAPIModel(view)) {
+				return;
+			}
+			let question = asked.text;
+			let images = this.imagePaths(view.ctx.dir, asked);
+			let kept = history.slice(0, index - 1);
+			await this.saveHistory(view.ctx.dir, kept);
+			let sessions = await this.loadSessions(view.ctx.dir);
+			for (let session of Object.values(sessions)) {
+				session.seen = Math.min(session.seen || 0, kept.length);
+			}
+			await this.saveSessions(view.ctx.dir, sessions);
+			this.renderMessages(view, kept);
+			// Asked from inside the change, so nothing queued behind it comes in between.
+			this.startRequest(view, question, images, asked.modes || [], { changing: true });
+		});
 	},
 
 	async showPending(view, pending) {
@@ -228,13 +231,18 @@ Object.assign(Zusia, {
 			if (files.gists && files.structure && this.isPaged(files)) {
 				this.queueMissingGists(ctx.dir, files.structure, files.fullText.pages, files.progress, files.gists);
 			}
+			await this.settleProject(ctx.dir);
 			let history = await this.loadHistory(ctx.dir);
 			let sessions = await this.loadSessions(ctx.dir);
 			let session = this.isAPIBackend(backend) ? null : sessions[backend] || null;
 			// An edited prompt, style or language starts a new session and the chat so far is
 			// replayed into it: Codex and Antigravity never see the edit otherwise, and a resumed
 			// Claude chat keeps answering in the old voice although it gets the new prompt.
-			let promptHash = this.promptHash(backend);
+			// The project's CLAUDE.md goes into the system prompt, so it is read before the hash:
+			// editing it starts a new session, as editing the prompt itself does.
+			let project = backend === "claude" ? await this.loadProject(ctx.dir) : "";
+			let projectMemory = await this.loadProjectMemory(project);
+			let promptHash = this.promptHash(backend, { project, projectMemory });
 			if (session && (session.prompt !== this.PROMPT_VERSION || session.promptHash !== promptHash)) {
 				session = null;
 			}
@@ -250,7 +258,7 @@ Object.assign(Zusia, {
 				return { error: label + " cannot see images from the sidebar. Switch to an assistant that accepts images, or remove the attachment and ask again." };
 			}
 			let request = {
-				ctx, files, history, session, images,
+				ctx, files, history, session, images, project, projectMemory,
 				apiConfig: pending.apiConfig,
 				question: (question || "Look at the attached image.") + this.imageNote(backend, images) +
 					this.modeInstructions(pending.modes),
@@ -320,7 +328,7 @@ Object.assign(Zusia, {
 						attachmentID: pending.selection.attachmentID || null,
 						question,
 						prompt: request.question,
-						instructions: this.sentInstructions(backend, sent.session),
+						instructions: this.sentInstructions(backend, sent.session, { project, projectMemory }),
 						answer: result.text,
 						stopped: !!result.stopped,
 						backend,

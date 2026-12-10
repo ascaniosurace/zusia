@@ -101,7 +101,7 @@ Object.assign(Zusia, {
 			return;
 		}
 		this._drafts.delete(view.ctx.dir);
-		if (draft.send && !this._pending.has(view.ctx.dir)) {
+		if (draft.send && !this.paperBusy(view.ctx.dir)) {
 			this.startRequest(view, draft.text, [], undefined, { selection: draft.selection });
 			return;
 		}

@@ -436,7 +436,10 @@ Object.assign(Zusia, {
 		let view = { doc, root, logEl, input, ctx, send: null };
 		view.send = (text, images) => this.sendText(view, text, images);
 
+		// After a change under way, and with a switch Zotero was closed in the middle of undone.
+		await this.changeChat(ctx.dir, () => {}).catch(e => this.logError("settling the chat", e));
 		let history = await this.loadHistory(ctx.dir);
+		view.project = await this.loadProject(ctx.dir);
 		if (!logEl.isConnected) {
 			return;
 		}
@@ -454,6 +457,7 @@ Object.assign(Zusia, {
 		view.info = info;
 		this.renderPaperChip(root, info);
 		this.renderPaperTitle(root, info);
+		this.renderProject(root);
 		this.renderAttachments(view);
 		this.renderMessages(view, history);
 		this.applyJump(view);
@@ -528,9 +532,9 @@ Object.assign(Zusia, {
 		return true;
 	},
 
-	startRequest(view, text, images = [], modes = this.activeModes(), { selection = null } = {}) {
+	startRequest(view, text, images = [], modes = this.activeModes(), { selection = null, changing = false } = {}) {
 		let question = (text || "").trim();
-		if ((!question && !images.length) || this._pending.has(view.ctx.dir)) {
+		if ((!question && !images.length) || (changing ? this._pending.has(view.ctx.dir) : this.paperBusy(view.ctx.dir))) {
 			return;
 		}
 		if (this.needsAPIModel(view)) {

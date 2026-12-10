@@ -25,9 +25,13 @@ Object.assign(Zusia, {
 			if (!match) {
 				continue;
 			}
+			// A project's saved chats are found in that project only. While the paper is in one,
+			// its other past chats are left out too: opening one would move it into the project.
+			let state = await this.loadProjectState(folder.path);
 			// cache/ and text/ hold the reading map and the book's text, never a chat.
 			for (let file of await this.listChildren(folder.path)) {
-				if (file.isDir || !/^chat(-.+)?\.json$/.test(file.name)) {
+				if (file.isDir || !/^chat(-.+)?\.json$/.test(file.name) ||
+						(file.name !== "chat.json" && (state.path || !this.isPastChat(state, file.name, "")))) {
 					continue;
 				}
 				try {
@@ -179,10 +183,10 @@ Object.assign(Zusia, {
 			return;
 		}
 		if (!chat.current) {
-			if (this._pending.has(chat.dir)) {
+			if (this.paperBusy(chat.dir)) {
 				return;
 			}
-			await this.swapInArchive(chat.dir, chat.path, chat.history);
+			await this.changeChat(chat.dir, () => this.swapInArchive(chat.dir, chat.path, chat.history));
 		}
 		this._jump = { dir: chat.dir, index };
 		let view = this._views.get(root);
@@ -235,7 +239,7 @@ Object.assign(Zusia, {
 				this.menuItem(doc, menu, {
 					label: archive.title,
 					desc: archive.count + " messages · " + this.formatWhen(archive.ts),
-					disabled: this._pending.has(view.ctx.dir),
+					disabled: this.paperBusy(view.ctx.dir),
 					onSelect: () => {
 						this.closeMenu(root);
 						this.restoreChat(root, archive).catch(e => this.logError("restoreChat", e));

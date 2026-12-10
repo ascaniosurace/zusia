@@ -8,7 +8,7 @@ Zusia = {
 	// members to Zusia, so a file missing here never runs.
 	MODULES: [
 		"settings", "window", "dom", "sidebar", "attachments", "chat", "history", "reader",
-		"theorems", "clarifications", "memory-sheet", "wizard", "search", "ask", "prefs-pane",
+		"theorems", "clarifications", "project", "memory-sheet", "wizard", "search", "ask", "prefs-pane",
 		"notes", "markdown", "drawings", "math", "context", "reading", "progress", "memory",
 		"jobs", "consolidation", "binaries", "prompts", "acp-connection", "acp", "acp-agents", "backends", "api", "api-connections", "api-state", "api-diagnostics", "api-budget", "api-ui", "api-profiles", "api-ollama", "api-prefs", "dock", "layouts",
 	],
@@ -355,6 +355,7 @@ Zusia = {
 		toneFriendly: "smiley.svg",
 		toneNeutral: "chat-circle.svg",
 		toneFormal: "briefcase.svg",
+		project: "briefcase.svg",
 		wave: "hand-waving.svg",
 		rocket: "rocket-launch.svg",
 		palette: "palette.svg",
@@ -436,6 +437,9 @@ Zusia = {
 	_progress: new Map(),
 	// Per paper directory: the tail of the queue that serialises its file writes.
 	_dirQueue: new Map(),
+	// Per paper directory: the tail of the queue that serialises the changes of its chat. Its
+	// own map, so a change can take _dirQueue for each write it makes.
+	_chatChanges: new Map(),
 	_readingObserver: null,
 	// Background memory jobs: the queue, the one running ({key, dir, proc, cancelled,
 	// promise}), the rate-limit pause, and whether shutdown stopped them.

@@ -186,21 +186,32 @@ Object.assign(Zusia, {
 	// plugin folders a settings "env" adds (checked against Claude Code 2.1.337). Plugins
 	// enabled by name stay loaded, their hooks off and their skills out of reach of Read,
 	// Grep and Glob. Mozilla's Windows quoting escapes the inner quotes: one argument.
-	claudeSettingsArgs() {
+	// A project folder is never a settings source, whatever the user chose: its
+	// .claude/settings.json runs a command of its own (apiKeyHelper, which disableAllHooks
+	// does not cover), sends the login token elsewhere (env.ANTHROPIC_BASE_URL) and widens
+	// the reads (permissions.allow, additionalDirectories) once the folder is trusted. A
+	// paper's code release ships one, and nobody approved it. The project reaches Claude as
+	// files and as the CLAUDE.md Zusia puts in the system prompt, never as configuration.
+	claudeSettingsArgs(project) {
 		if (!this.getPref("useClaudeUserSettings")) {
 			return ["--setting-sources="];
 		}
+		let args = project ? ["--setting-sources=user"] : [];
 		if (!this.getPref("claudeUserHooks")) {
-			return ["--settings", JSON.stringify({ disableAllHooks: true, env: { CLAUDE_CODE_PLUGIN_DIRS: "" } })];
+			// One --settings in the whole command line: a second argument replaces the first.
+			args.push("--settings", JSON.stringify({ disableAllHooks: true, env: { CLAUDE_CODE_PLUGIN_DIRS: "" } }));
 		}
-		return [];
+		return args;
 	},
 
 	// Flags shared by every run of a backend: model, effort and anything else
 	// chosen in the composer. Kept separate so tests can check them.
 	// "-p" with no positional prompt reads the prompt from stdin; given both, Claude
 	// would send them joined.
-	claudeArgs({ ctx, session, model, effort }) {
+	// A project is added with --add-dir, so Claude reads in the project's folder as well as
+	// the paper's, which stays the working one. Nothing else about the run changes: the
+	// project brings no tool of its own and none of its configuration is loaded.
+	claudeArgs({ ctx, session, model, effort, project }) {
 		let args = [
 			"-p",
 			"--output-format", "stream-json",
@@ -213,6 +224,9 @@ Object.assign(Zusia, {
 			"--strict-mcp-config",
 			"--append-system-prompt-file", this.claudeSystemPromptPath(ctx),
 		];
+		if (project) {
+			args.push("--add-dir", project);
+		}
 		if (model) {
 			args.push("--model", model);
 		}
@@ -222,7 +236,7 @@ Object.assign(Zusia, {
 		// By default the sidebar ignores ~/.claude settings and CLAUDE.md, whose
 		// instructions (artifacts, diagrams, output styles) do not fit a sidebar.
 		// One "--flag=" argument, never "--flag" "": Windows drops an empty argument (#1).
-		args.push(...this.claudeSettingsArgs());
+		args.push(...this.claudeSettingsArgs(project));
 		if (session) {
 			args.push("--resume", session.id);
 		}
@@ -274,7 +288,10 @@ Object.assign(Zusia, {
 	},
 
 	async runClaude(request) {
-		let { ctx, onProgress, onSpawn } = request;
+		let { ctx, onProgress, onSpawn, project, projectMemory } = request;
+		if (project && !(await OS.File.exists(project))) {
+			return { text: "", error: "The project folder " + project + " was not found. Choose another one, or No project, under the message box." };
+		}
 		let command = await this.findBinary("claude");
 		let args = this.claudeArgs(request);
 
@@ -332,7 +349,9 @@ Object.assign(Zusia, {
 		};
 
 		// Rewritten on every run so an edited system prompt reaches the next new session.
-		await Zotero.File.putContentsAsync(this.claudeSystemPromptPath(ctx), this.systemPrompt());
+		await Zotero.File.putContentsAsync(this.claudeSystemPromptPath(ctx), this.systemPrompt({ project, projectMemory }));
+		// The paper's folder stays the working one, project or not: Claude Code reads a project's
+		// own settings from the folder it runs in, and reaches the project through --add-dir.
 		let { stdout, stderr, exitCode } = await this.runProcess(command, args, ctx.dir, onEvent, onSpawn,
 			this.questionPrompt(request));
 		if (exitCode !== 0) {

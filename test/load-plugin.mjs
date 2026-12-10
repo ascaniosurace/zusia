@@ -14,7 +14,7 @@ if (!shipped) {
 }
 const SHIPPED_ACP_AGENTS = JSON.parse(shipped[1].replace(/\\"/g, "\""));
 
-export function loadPlugin({ prefs = {}, files = new Map() } = {}) {
+export function loadPlugin({ prefs = {}, files = new Map(), symlinks = new Set(), specials = new Map() } = {}) {
 	prefs = { "extensions.zusia.acpAgents": JSON.stringify(SHIPPED_ACP_AGENTS), ...prefs };
 	const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only" });
 	const { window } = dom;
@@ -41,11 +41,23 @@ export function loadPlugin({ prefs = {}, files = new Map() } = {}) {
 				files.delete(from);
 			},
 			stat: async p => ({ isDir: false, size: String(files.get(p) ?? "").length }),
+			// `symlinks` and `specials` let a test give the store a file that is not a plain one:
+			// a project folder can arrive as a downloaded code release, links and devices and all.
 		},
 	};
 	// Tests replace its methods (call, pathSearch, getEnvironment) to fake child processes.
 	const Subprocess = {};
 	window.ChromeUtils = { importESModule: () => ({ OS, Subprocess }) };
+	// A test that lists a folder replaces getChildren with one that knows its own layout.
+	window.IOUtils = {
+		getChildren: async dir => [...files.keys()].filter(f => f.startsWith(dir + "/")),
+		stat: async (p) => {
+			if (!files.has(p)) {
+				throw new Error("stat: no such file " + p);
+			}
+			return { type: specials.get(p) || "regular", size: String(files.get(p) ?? "").length };
+		},
+	};
 	window.Zotero = {
 		debug() {},
 		Promise: { delay: () => new Promise(() => {}) },
@@ -68,6 +80,7 @@ export function loadPlugin({ prefs = {}, files = new Map() } = {}) {
 				return files.get(p);
 			},
 			createDirectoryIfMissingAsync: async () => {},
+			pathToFile: p => ({ isSymlink: () => symlinks.has(p) }),
 		},
 		getMainWindow: () => window,
 		// As in Zotero, a window closed by the test is no longer one of them.
